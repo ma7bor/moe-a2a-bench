@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this benchmark, please cite it as below."
+title: "moe-a2a-bench: a benchmark of expert-parallel MoE all-to-all communication"
+type: software
+authors:
+  - family-names: Achbari
+    given-names: Marouane
+    affiliation: "Mohammed V University, Rabat"
+repository-code: "https://github.com/ma7bor/moe-a2a-bench"
+license: MIT
+version: 0.1.0
+date-released: 2026-12-18
+keywords: [mixture-of-experts, distributed-inference, all-to-all, nccl, llm, gpu]
