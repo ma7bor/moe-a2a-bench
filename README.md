@@ -7,6 +7,31 @@ A small, reproducible benchmark of the **all-to-all communication behind expert-
 Mixture-of-Experts (MoE) inference**. It measures how dispatch/combine latency changes with batch
 size and with how unevenly a router spreads tokens across experts.
 
+![demo: make test, then make demo on 4 CPU ranks](docs/demo.gif)
+
+<sub>Real output of <code>make test</code> and <code>make demo</code> on 4 CPU ranks, sped up (the demo takes ~45 s on 4 vCPUs).</sub>
+
+## Capabilities
+
+| | |
+|---|---|
+| **Realistic MoE exchange** | Full expert-parallel layer communication: top-k routing, split-size exchange, token permutation, `all_to_all_single` dispatch, gate-weighted combine |
+| **Built-in correctness check** | `--check` verifies `combine(dispatch(x)) == x` on every rank and configuration, so fast numbers are also correct ones |
+| **Router skew modelling** | Zipf-distributed expert popularity (`--skew`) with the resulting load imbalance reported for each run |
+| **Tail-latency metrics** | p50 / p99 for dispatch and combine, taken as the slowest rank per iteration, plus effective bandwidth |
+| **Any backend, any scale** | NCCL on GPUs (bf16/fp16/fp32) and Gloo on CPUs; one process per device via `torchrun`; single node or multi-node |
+| **Cluster-ready** | One-command single-node GPU sweep (records `nvidia-smi` topology) and a Slurm multi-node job script |
+| **Analysis pipeline** | pandas summary table (Markdown + CSV) and Matplotlib plots: latency vs batch size, latency vs imbalance |
+| **Reproducible** | Seeded routing and inputs, raw CSVs kept under `results/`, CI runs lint and a 4-rank end-to-end test on every push |
+
+## Try it in one minute (no GPU needed)
+
+```bash
+git clone https://github.com/ma7bor/moe-a2a-bench && cd moe-a2a-bench
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+make install test demo        # results, plots and summary land in results/demo/
+```
+
 ## Why
 
 In expert-parallel inference, every MoE layer sends each token to the GPUs that host its top-k experts,
