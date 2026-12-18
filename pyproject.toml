@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moe-a2a-bench"
+version = "0.1.0"
+description = "Benchmark of expert-parallel MoE dispatch/combine (all-to-all) communication for distributed LLM inference"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Marouane Achbari" }]
+requires-python = ">=3.10"
+dependencies = ["torch>=2.4", "pandas>=2.0", "matplotlib>=3.7", "tabulate>=0.9"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+moe-a2a-analyze = "moe_a2a_bench.analyze:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
