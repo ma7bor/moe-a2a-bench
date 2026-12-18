@@ -14,11 +14,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
-KEYS = ["backend", "world_size", "hidden", "experts", "top_k", "dtype", "tokens", "skew"]
+KEYS = ["backend", "kernels", "comm", "world_size", "hidden", "experts", "top_k", "dtype", "tokens", "skew"]
 
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
+    df = df.assign(**{c: df.get(c, d) for c, d in (("kernels", "torch"), ("comm", "collective"))})
     df["layer_us_p50"] = df["dispatch_us_p50"] + df["combine_us_p50"]
     df["tail_ratio"] = df["dispatch_us_p99"] / df["dispatch_us_p50"]
     df["dispatch_gbps"] = df["bytes_total"] / (df["dispatch_us_p50"] * 1e3)
@@ -34,11 +35,18 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     return df.groupby(KEYS, as_index=False)[cols].median().sort_values(KEYS)
 
 
+def _label(summary: pd.DataFrame, kernels: str, comm: str, rest: str) -> str:
+    multi = summary[["kernels", "comm"]].drop_duplicates().shape[0] > 1
+    return f"{kernels}/{comm} {rest}" if multi else rest
+
+
 def plot(summary: pd.DataFrame, out: Path) -> list[Path]:
     paths = []
     fig, ax = plt.subplots(figsize=(6, 4))
-    for skew, g in summary.groupby("skew"):
-        ax.plot(g["tokens"], g["layer_us_p50"], marker="o", label=f"skew={skew:g}")
+    for (kern, comm, skew), g in summary.groupby(["kernels", "comm", "skew"]):
+        ax.plot(
+            g["tokens"], g["layer_us_p50"], marker="o", label=_label(summary, kern, comm, f"skew={skew:g}")
+        )
     ax.set(
         xscale="log",
         yscale="log",
@@ -53,8 +61,13 @@ def plot(summary: pd.DataFrame, out: Path) -> list[Path]:
     fig.savefig(paths[-1], dpi=150)
 
     fig, ax = plt.subplots(figsize=(6, 4))
-    for tokens, g in summary.groupby("tokens"):
-        ax.plot(g["imbalance"], g["layer_us_p50"], marker="o", label=f"{tokens} tok/rank")
+    for (kern, comm, tokens), g in summary.groupby(["kernels", "comm", "tokens"]):
+        ax.plot(
+            g["imbalance"],
+            g["layer_us_p50"],
+            marker="o",
+            label=_label(summary, kern, comm, f"{tokens} tok/rank"),
+        )
     ax.set(
         xlabel="load imbalance (max/mean tokens per rank)",
         ylabel="dispatch + combine p50 (µs)",

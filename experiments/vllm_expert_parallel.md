@@ -1,6 +1,6 @@
 # Experiment plan: vLLM expert-parallel serving
 
-**Status: planned. Needs a node with ≥ 4 GPUs.**
+**Status: runnable.** Section 5 of [`notebooks/kaggle_gpu_benchmark.ipynb`](../notebooks/kaggle_gpu_benchmark.ipynb) automates it on 2 GPUs (OLMoE-1B-7B: 64 experts, top-8). Larger models need ≥ 4 GPUs.
 
 Goal: connect the microbenchmark in this repo to end-to-end serving. How much of a MoE model's
 per-token latency comes from the expert-parallel all-to-all, and how does it change with batch size?
@@ -11,7 +11,7 @@ per-token latency comes from the expert-parallel all-to-all, and how does it cha
 - vLLM with expert parallelism enabled:
 
 ```bash
-vllm serve <moe-model> --tensor-parallel-size 4 --enable-expert-parallel
+vllm serve allenai/OLMoE-1B-7B-0924 --tensor-parallel-size 2 --enable-expert-parallel --dtype half
 ```
 
 Flag names change between vLLM releases (including the all-to-all backend selector);

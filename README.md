@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/ma7bor/moe-a2a-bench/actions/workflows/ci.yml/badge.svg)](https://github.com/ma7bor/moe-a2a-bench/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Run on free GPUs in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/ma7bor/moe-a2a-bench/blob/main/notebooks/kaggle_gpu_benchmark.ipynb)
 
 A small, reproducible benchmark of the **all-to-all communication behind expert-parallel
 Mixture-of-Experts (MoE) inference**. It measures how dispatch/combine latency changes with batch
@@ -16,10 +17,12 @@ size and with how unevenly a router spreads tokens across experts.
 | | |
 |---|---|
 | **Realistic MoE exchange** | Full expert-parallel layer communication: top-k routing, split-size exchange, token permutation, `all_to_all_single` dispatch, gate-weighted combine |
+| **Custom CUDA kernels** | `--kernels cuda`: 16-byte vectorized token gather, and an atomic-free combine where each token gathers its own top-k results (single pass, fp32 accumulation, deterministic). Compared against the PyTorch-ops baseline on the same run |
+| **GPU-initiated communication** | `--comm nvshmem`: all-to-all through PyTorch symmetric memory on NVSHMEM (`all_to_all_vdev`). Split sizes never leave the GPU, removing the host synchronization that the NCCL path needs every step |
 | **Built-in correctness check** | `--check` verifies `combine(dispatch(x)) == x` on every rank and configuration, so fast numbers are also correct ones |
 | **Router skew modelling** | Zipf-distributed expert popularity (`--skew`) with the resulting load imbalance reported for each run |
 | **Tail-latency metrics** | p50 / p99 for dispatch and combine, taken as the slowest rank per iteration, plus effective bandwidth |
-| **Any backend, any scale** | NCCL on GPUs (bf16/fp16/fp32) and Gloo on CPUs; one process per device via `torchrun`; single node or multi-node |
+| **Any backend, any scale** | NCCL or NVSHMEM on GPUs (bf16/fp16/fp32) and Gloo on CPUs; one process per device via `torchrun`; single node or multi-node |
 | **Cluster-ready** | One-command single-node GPU sweep (records `nvidia-smi` topology) and a Slurm multi-node job script |
 | **Analysis pipeline** | pandas summary table (Markdown + CSV) and Matplotlib plots: latency vs batch size, latency vs imbalance |
 | **Reproducible** | Seeded routing and inputs, raw CSVs kept under `results/`, CI runs lint and a 4-rank end-to-end test on every push |
@@ -43,9 +46,9 @@ routing distributions.
 ## What one iteration does
 
 ```
-dispatch   route tokens → sort (token, expert) pairs by owning rank → exchange split sizes
-           → permute tokens → all_to_all_single
-combine    all_to_all_single back → scale by gate weights → index_add into token order
+dispatch   count (token, expert) pairs per destination rank → gather tokens into rank order
+           → all-to-all (split sizes exchanged on host for NCCL, on device for NVSHMEM)
+combine    all-to-all back → each token sums its top-k results weighted by their gates
 ```
 
 Experts are the identity, so `combine(dispatch(x)) == x`. Running with `--check` asserts this on every configuration,
@@ -76,10 +79,27 @@ torchrun --nproc-per-node 4 -m moe_a2a_bench.bench --hidden 1024 --experts 32 --
 python -m moe_a2a_bench.analyze results/cpu_gloo_4rank.csv --out results/cpu_gloo_4rank
 ```
 
+### Kernel and transport variants (GPU)
+
+```bash
+# PyTorch ops vs custom CUDA kernels over NCCL, then the GPU-initiated NVSHMEM transport
+torchrun --nproc-per-node 8 -m moe_a2a_bench.bench --kernels torch cuda --check
+torchrun --nproc-per-node 8 -m moe_a2a_bench.bench --kernels cuda --comm nvshmem --check
+```
+
+The CUDA extension (`src/moe_a2a_bench/csrc/moe_kernels.cu`) is compiled on first use with the local CUDA toolkit.
+NVSHMEM needs GPUs with peer access (NVLink or PCIe P2P) or an NVSHMEM-capable network.
+
+### No GPU? Use free Kaggle GPUs
+
+[`notebooks/kaggle_gpu_benchmark.ipynb`](notebooks/kaggle_gpu_benchmark.ipynb) runs everything on Kaggle's free 2× T4:
+kernel correctness tests, NCCL torch vs CUDA kernels, the NVSHMEM attempt, plots, an optional vLLM expert-parallel
+serving run, and a `results.zip` to download. Click the *Open in Kaggle* badge, enable GPU T4 ×2, then **Run All**.
+
 ### On a GPU node or a cluster
 
 ```bash
-scripts/run_single_node.sh                          # every GPU on this node: full sweep + topology + report
+scripts/run_single_node.sh                          # every GPU on this node: all variants + topology + report
 sbatch --nodes=2 --gpus-per-node=4 scripts/slurm_multinode.sbatch --tokens 256 1024 --skew 0 1.0
 ```
 
@@ -106,10 +126,13 @@ results are next.**
 
 - [x] Dispatch/combine benchmark with correctness check, skewed routing, p50/p99 reporting
 - [x] CPU (Gloo) baseline and analysis pipeline
-- [ ] Single-node multi-GPU NCCL results (NVLink/PCIe)
+- [x] Custom CUDA dispatch/combine kernels (vectorized gather, atomic-free deterministic combine)
+- [x] GPU-initiated all-to-all via NVSHMEM symmetric memory
+- [x] One-click GPU run on Kaggle, including vLLM expert-parallel serving
+- [ ] Published single-node multi-GPU results (NCCL vs NVSHMEM, torch vs CUDA kernels)
 - [ ] Multi-node results: inter-node vs intra-node traffic split
 - [ ] Hierarchical dispatch (intra-node gather before inter-node send) as a comparison point
-- [ ] Compare with GPU-initiated libraries (NVSHMEM/DeepEP-style kernels)
+- [ ] Fuse the gather into the NVSHMEM put (kernel-initiated, per-token remote writes, DeepEP-style)
 - [ ] End-to-end vLLM expert-parallel serving: [experiment plan](experiments/vllm_expert_parallel.md)
 
 ## Layout
@@ -117,9 +140,13 @@ results are next.**
 ```
 src/moe_a2a_bench/routing.py   synthetic routing, expert sharding, imbalance
 src/moe_a2a_bench/bench.py     torchrun entry point: dispatch/combine timing
+src/moe_a2a_bench/kernels.py   permutation/combine: PyTorch reference + CUDA extension loader
+src/moe_a2a_bench/csrc/        CUDA kernels (moe_kernels.cu)
+src/moe_a2a_bench/comm.py      transports: all_to_all_single (NCCL/Gloo), NVSHMEM symmetric memory
 src/moe_a2a_bench/analyze.py   pandas summary + matplotlib plots
-tests/                         unit tests + 4-rank Gloo end-to-end round-trip test
+tests/                         unit, kernel (GPU-only, auto-skipped on CPU) and 4-rank end-to-end tests
 scripts/                       single-node GPU sweep, Slurm multi-node job
+notebooks/                     Kaggle notebook: full GPU run on free hardware
 experiments/                   plans for end-to-end experiments (vLLM)
 results/                       raw CSVs, summaries and plots per run
 ```
