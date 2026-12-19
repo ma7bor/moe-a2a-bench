@@ -43,7 +43,12 @@ def _label(summary: pd.DataFrame, kernels: str, comm: str, rest: str) -> str:
 def plot(summary: pd.DataFrame, out: Path) -> list[Path]:
     paths = []
     fig, ax = plt.subplots(figsize=(6, 4))
-    for (kern, comm, skew), g in summary.groupby(["kernels", "comm", "skew"]):
+    lines = summary
+    if (
+        lines[["kernels", "comm"]].drop_duplicates().shape[0] > 1
+    ):  # compare implementations at uniform routing
+        lines = lines[lines["skew"] == lines["skew"].min()]
+    for (kern, comm, skew), g in lines.groupby(["kernels", "comm", "skew"]):
         ax.plot(
             g["tokens"], g["layer_us_p50"], marker="o", label=_label(summary, kern, comm, f"skew={skew:g}")
         )

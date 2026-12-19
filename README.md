@@ -105,6 +105,43 @@ sbatch --nodes=2 --gpus-per-node=4 scripts/slurm_multinode.sbatch --tokens 256 1
 
 A `Makefile` wraps the common tasks: `make install lint test bench-cpu report`.
 
+## GPU results: 2× Tesla T4 (PCIe, no NVLink)
+
+Kaggle, 2 ranks, fp16, hidden 4096, 64 experts, top-8, 50 iterations, `--check` on every configuration
+(round-trip error **0.0** in all 38 runs). Raw data and topology: [`results/kaggle_t4x2/`](results/kaggle_t4x2/),
+[full table](results/kaggle_t4x2/report/summary.md). Reproduce with the [Kaggle notebook](notebooks/kaggle_gpu_benchmark.ipynb).
+
+**1. The custom CUDA combine kernel is 1.4× faster than PyTorch ops, which makes the whole layer about 17% faster.**
+
+| tokens/rank | combine: PyTorch ops | combine: CUDA kernel | speedup | layer (dispatch + combine): PyTorch → CUDA |
+|---:|---:|---:|---:|---:|
+| 64   | 1.01 ms  | 0.72 ms  | 1.39× | 2.09 → 1.74 ms (−17%) |
+| 256  | 2.78 ms  | 1.99 ms  | 1.39× | 5.02 → 4.19 ms (−17%) |
+| 1024 | 10.73 ms | 7.60 ms  | 1.41× | 18.61 → 15.41 ms (−17%) |
+| 4096 | 42.23 ms | 29.90 ms | 1.41× | 72.36 → 60.03 ms (−17%) |
+
+The PyTorch path materializes a `[tokens, top_k, hidden]` gather, multiplies, then reduces (3 passes).
+The kernel reads each token's top-k rows once and accumulates in registers (1 pass, no atomics).
+Dispatch is unchanged, because it is dominated by the all-to-all itself.
+
+**2. GPU-initiated NVSHMEM halves tail latency at small batches, but NCCL wins on bulk transfers.** (Both use the CUDA kernels, uniform routing.)
+
+| tokens/rank | dispatch p50: NCCL → NVSHMEM | dispatch p99: NCCL → NVSHMEM | layer p50: NCCL → NVSHMEM |
+|---:|---:|---:|---:|
+| 64   | 1.01 → **0.88 ms** (−14%) | 2.35 → **1.00 ms** (−58%) | 1.74 → **1.62 ms** (−7%) |
+| 256  | 2.19 → 2.58 ms (+17%) | 2.33 → 2.71 ms | 4.19 → 5.11 ms (+22%) |
+| 1024 | 7.81 → 9.74 ms (+25%) | 8.04 → 9.78 ms | 15.41 → 19.47 ms (+26%) |
+
+Keeping split sizes on the GPU removes the host synchronization, which matters most for decode-sized batches and
+especially for jitter (p99). For large messages over PCIe, NCCL's pipelined copies use the link better.
+NVSHMEM's combine is also sensitive to routing skew: at 1024 tokens, imbalance 1.63 makes it 62% slower,
+while NCCL's combine stays flat. These are exactly the trade-offs a purpose-built GPU-initiated transport has to resolve.
+
+**3. With only 2 PCIe GPUs, routing skew changes NCCL latency by at most 11%.** The shared PCIe path is the bottleneck,
+not the busiest rank. Contrast this with the 4-rank CPU run below (1.4 to 1.6×). Measuring more ranks with NVLink is the next step.
+
+![GPU latency by implementation](results/kaggle_t4x2/report/latency_vs_tokens.png)
+
 ## First results: CPU smoke run
 
 4 Gloo ranks on a 4-vCPU cloud VM, hidden 1024, 32 experts, top-4, fp32, 20 iterations
@@ -119,8 +156,7 @@ A `Makefile` wraps the common tasks: `make install lint test bench-cpu report`.
 ![latency vs imbalance](results/cpu_gloo_4rank/latency_vs_imbalance.png)
 
 Even on CPU, the exchange slows down roughly in proportion to how overloaded the busiest rank is. The
-absolute numbers say nothing about GPU interconnects; they validate the pipeline. **GPU (NCCL)
-results are next.**
+absolute numbers say nothing about GPU interconnects; they validate the pipeline.
 
 ## Roadmap
 
@@ -129,7 +165,8 @@ results are next.**
 - [x] Custom CUDA dispatch/combine kernels (vectorized gather, atomic-free deterministic combine)
 - [x] GPU-initiated all-to-all via NVSHMEM symmetric memory
 - [x] One-click GPU run on Kaggle, including vLLM expert-parallel serving
-- [ ] Published single-node multi-GPU results (NCCL vs NVSHMEM, torch vs CUDA kernels)
+- [x] First GPU results: 2× T4 over PCIe (NCCL vs NVSHMEM, torch vs CUDA kernels)
+- [ ] 4 to 8 GPUs with NVLink, where skew and GPU-initiated transfers should matter more
 - [ ] Multi-node results: inter-node vs intra-node traffic split
 - [ ] Hierarchical dispatch (intra-node gather before inter-node send) as a comparison point
 - [ ] Fuse the gather into the NVSHMEM put (kernel-initiated, per-token remote writes, DeepEP-style)

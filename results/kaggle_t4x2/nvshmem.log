@@ -1,0 +1,6 @@
+[cuda/nvshmem] tokens=    64 skew=0.00 imbalance= 1.03 dispatch p50=    877.0us p99=    995.2us combine p50=    744.4us  ~  9.57 GB/s
+[cuda/nvshmem] tokens=    64 skew=1.00 imbalance= 1.63 dispatch p50=    907.2us p99=   1056.1us combine p50=   1132.3us  ~  9.25 GB/s
+[cuda/nvshmem] tokens=   256 skew=0.00 imbalance= 1.02 dispatch p50=   2577.5us p99=   2710.8us combine p50=   2531.3us  ~ 13.02 GB/s
+[cuda/nvshmem] tokens=   256 skew=1.00 imbalance= 1.61 dispatch p50=   2579.5us p99=   2614.9us combine p50=   3949.2us  ~ 13.01 GB/s
+[cuda/nvshmem] tokens=  1024 skew=0.00 imbalance= 1.01 dispatch p50=   9740.4us p99=   9781.3us combine p50=   9726.3us  ~ 13.78 GB/s
+[cuda/nvshmem] tokens=  1024 skew=1.00 imbalance= 1.63 dispatch p50=   9850.4us p99=  10459.3us combine p50=  15739.2us  ~ 13.63 GB/s
